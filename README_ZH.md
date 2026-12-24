@@ -316,8 +316,8 @@ pip install torch torchvision
 # 2. 安装 nvdiffrast（需要 CUDA toolkit 与 ninja）
 pip install --no-build-isolation git+https://github.com/NVlabs/nvdiffrast.git
 
-# 3. 以可编辑模式安装 metric6d
-pip install -e .
+# 3. 以可编辑模式安装 metric6d（如需实时摄像头 Web Demo 请使用 `.[live]`）
+pip install -e ".[live]"
 ```
 
 ### 2. 模型权重与冻结前端放置
@@ -396,7 +396,28 @@ METRIC6D_DATASETS_DIR=/path/to/bop_datasets bash scripts/eval_bop_classic_rgbd.s
 
 ---
 
-## 快速体验：手机单目视频追踪与 360° 空间环绕 Demo
+## 交互式实时摄像头 6DoF 追踪与 3D 资产管理工作台（Live Demo）
+
+接上任意普通 **纯 RGB 摄像头**（笔记本自带摄像头、普通 USB 摄像头或 Intel RealSense RGB 流——**无需深度相机**），即可在浏览器中浏览/导入 3D 物体，以影棚级 WebGL 发光轮廓 AR 叠加与实时 360° 3D 数字孪生进行 **30+ FPS 实时 6DoF 追踪**：
+
+```bash
+# 安装实时 Demo 依赖（FastAPI + Uvicorn + WebSockets）
+pip install -e ".[live]"
+
+# 启动 Web 工作台（仓库 assets/curated/ 已内置 8 件毫米级实拍 3D 资产，开箱即用）
+python tools/live_demo.py serve \
+  --host 127.0.0.1 --port 8000 \
+  --weights weights/Metric6D.pt \
+  --vram-profile auto
+```
+
+随后在 Chrome / Edge 打开 **`http://localhost:8000`** 即可体验（支持 **自动 Auto / 点击 Click / 零 SAM 3 引导框 Guide** 三种锁姿模式、6–8 GB 笔记本 BF16 低显存优化、遮挡后 70–200 ms 原位快速找回，以及 ModelScope / HuggingFace 远程资产按需拉取）。
+
+📖 **完整读者操作说明**：[实时 Demo 中文操作指南（`docs/LIVE_DEMO_ZH.md`）](docs/LIVE_DEMO_ZH.md) | [English Guide（`docs/LIVE_DEMO.md`）](docs/LIVE_DEMO.md)
+
+---
+
+## 快速体验：离线单目视频追踪与 360° 空间环绕 Demo
 
 支持对任意手机实拍视频/照片 + 未见 3D CAD 网格（`.glb` / `.obj` / `.ply` / `.stl`；米制模型加 `--mesh-scale 1000 --center-mesh`）一键运行零样本 6DoF 追踪与渲染：
 
@@ -431,9 +452,14 @@ model, cfg, step = load_metric6d("weights/Metric6D.pt", device="cuda")
 
 ```text
 Metric6D/
+├── assets/
+│   ├── curated/             # 仓库内置 8 件毫米级精选实拍 3D 资产与缩略图（Live Demo 开箱即用）
+│   └── demos/               # 1080p 演示视频与动图预览
 ├── configs/                 # BOP 官方复现预设（Classic 纯 RGB、Industrial 多视图 RGB、零训练 RGB-D）
+├── docs/                    # 实时摄像头 Live Demo 中英文操作指南
 ├── scripts/                 # BOP 全集一键复现脚本
 ├── src/metric6d/
+│   ├── apps/                # CLI 应用后端（eval_bop、video_demo、live_demo）
 │   ├── backbones/           # DINOv3 视觉骨干（支持内置配置构建及 HF/ModelScope/本地加载）
 │   ├── detector/            # 零样本 SAM 3 + DINOv3 前端、CAD 模板库与 3D NMS
 │   ├── objgen/              # 多视图极线三角化、单视图 3D 抬升与 SO(3) 模板采样
@@ -441,8 +467,8 @@ Metric6D/
 │   ├── renderer/            # 真 UV 纹理 GPU 可微光栅化渲染器（nvdiffrast）与 CPU 参考渲染器
 │   ├── pipeline/            # 单视图 / 多视图一体化 Metric6DPipeline
 │   ├── eval/                # BOP 数据集加载器（含 12-bit TIFF 修复）与 MSSD/MSPD/AP/AP-mm 指标
-│   └── demo/                # 实时单目视频 Detect-and-Track 与 3D 数字孪生渲染引擎
-├── tools/                   # eval_bop.py、merge_bop_shards.py、score_bop_csv.py、validate_bop_submission.py、video_demo.py
+│   └── demo/                # 实时单目视频追踪、3D 资产库管理与实时摄像头追踪引擎
+├── tools/                   # eval_bop.py、live_demo.py（含 live_demo_ui/）、video_demo.py 及 BOP 校验工具
 ├── tests/                   # 核心单元测试（运行 `pytest -q tests/`）
 └── weights/                 # Metric6D.pt 权重说明与官方 SHA-256 校验文件
 ```
@@ -456,6 +482,7 @@ Metric6D/
 - [x] 开源 `metric6d` 核心网络架构、BOP 可复现评测流程、零训练 RGB-D 与视频追踪 Demo CLI
 - [x] 导出并在 [GitHub Releases (`v1.0.0`)](https://github.com/gaoxiang12/Metric6D/releases/tag/v1.0.0) 发布与官方榜单比特级一致的 `Metric6D.pt` 纯推理权重（`1.43 GB`）
 - [x] 完成 BOP Challenge 零训练 RGB-D（`84.1 / 83.1 AP_Core`）与全赛道官方核验（2D 检测 Classic-Core / Industrial **双榜 #1**、2D 分割 Classic-Core **全榜 #1**、6D 定位 **纯 RGB #1 & RGB-D #10**）
+- [x] 发布交互式实时摄像头 6DoF 追踪与 3D 资产管理 Web Demo（`tools/live_demo.py`、内置 8 件精选 3D 资产、6–8 GB 笔记本 BF16 低显存优化、RealSense 适配与中英文操作手册）
 
 ---
 

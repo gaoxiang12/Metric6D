@@ -316,8 +316,8 @@ pip install torch torchvision
 # 2. Install nvdiffrast (requires CUDA toolkit / ninja)
 pip install --no-build-isolation git+https://github.com/NVlabs/nvdiffrast.git
 
-# 3. Install Metric6D in editable mode
-pip install -e .
+# 3. Install Metric6D in editable mode (add `.[live]` for the interactive Web UI & live camera tracking demo)
+pip install -e ".[live]"
 ```
 
 ### 2. Model Weights & Frozen Frontend
@@ -396,7 +396,28 @@ METRIC6D_DATASETS_DIR=/path/to/bop_datasets bash scripts/eval_bop_classic_rgbd.s
 
 ---
 
-## Quick Start: Real-Time Monocular Tracking & 3D Orbit Demo
+## Interactive Live Camera Tracking & 3D Asset Manager (Web UI)
+
+Connect any standard RGB webcam (laptop webcam, USB camera, or Intel RealSense RGB — **no depth sensor required**) to browse/import 3D objects and track them live at up to **30+ FPS** with a cinema WebGL AR overlay and synchronized 3D Digital Twin:
+
+```bash
+# Install live demo extras once (FastAPI + Uvicorn + WebSockets)
+pip install -e ".[live]"
+
+# Launch Web UI (8 real-world millimeter-normalized 3D assets are bundled in assets/curated/)
+python tools/live_demo.py serve \
+  --host 127.0.0.1 --port 8000 \
+  --weights weights/Metric6D.pt \
+  --vram-profile auto
+```
+
+Then open **`http://localhost:8000`** in Chrome/Edge (supports **Auto**, **Click**, and zero-SAM3 **Guide-Box** lock-on modes, 6–8 GB laptop BF16 VRAM optimization, fast zero-SAM3 local re-acquisition, and remote on-demand HuggingFace/ModelScope asset libraries).
+
+📖 **Full Step-by-Step Guide:** [Live Demo User Manual (`docs/LIVE_DEMO.md`)](docs/LIVE_DEMO.md) | [中文操作指南 (`docs/LIVE_DEMO_ZH.md`)](docs/LIVE_DEMO_ZH.md)
+
+---
+
+## Quick Start: Offline Monocular Video Tracking & 3D Orbit Demo
 
 Run zero-shot 6DoF tracking or a depth-free 360° 3D orbit reveal on your own smartphone RGB video/photo + unseen 3D CAD mesh (`.glb` / `.obj` / `.ply` / `.stl`; pass `--mesh-scale 1000 --center-mesh` for meter-unit meshes):
 
@@ -431,9 +452,14 @@ model, cfg, step = load_metric6d("weights/Metric6D.pt", device="cuda")
 
 ```text
 Metric6D/
+├── assets/
+│   ├── curated/             # 8 bundled real-world millimeter-normalized 3D assets & thumbnails for Live Demo
+│   └── demos/               # 1080p showcase demos & animated previews
 ├── configs/                 # Exact BOP reproduction presets (Classic RGB, Industrial MV RGB, Zero-Training RGB-D)
+├── docs/                    # Interactive Live Demo user manuals (English & Chinese)
 ├── scripts/                 # One-command BOP benchmark reproduction scripts
 ├── src/metric6d/
+│   ├── apps/                # CLI application backends (eval_bop, video_demo, live_demo)
 │   ├── backbones/           # DINOv3 vision backbone (config-init & HF/ModelScope/local loader)
 │   ├── detector/            # Zero-shot SAM 3 + DINOv3 frontend, template bank & 3D NMS
 │   ├── objgen/              # Epipolar multi-view triangulation, single-view 3D lifting & SO(3) templates
@@ -441,8 +467,8 @@ Metric6D/
 │   ├── renderer/            # UV-textured GPU differentiable renderer (nvdiffrast) & CPU reference
 │   ├── pipeline/            # Unified single-view / multi-view Metric6DPipeline
 │   ├── eval/                # BOP dataset loader (12-bit TIFF support) & MSSD/MSPD/AP/AP-mm metrics
-│   └── demo/                # Real-time monocular Detect-and-Track & studio 3D digital-twin renderer
-├── tools/                   # eval_bop.py, merge_bop_shards.py, score_bop_csv.py, validate_bop_submission.py, video_demo.py
+│   └── demo/                # Real-time monocular Detect-and-Track, 3D asset library & live tracking engine
+├── tools/                   # eval_bop.py, live_demo.py (+ live_demo_ui/), video_demo.py, BOP utilities
 ├── tests/                   # Core unit tests (`pytest -q tests/`)
 └── weights/                 # Metric6D.pt checkpoint documentation & official SHA-256 checksum
 ```
@@ -456,6 +482,7 @@ Metric6D/
 - [x] Open-source `metric6d` network architecture, BOP reproducible evaluation, zero-training RGB-D & video demo CLI
 - [x] Export and publish verified `Metric6D.pt` inference weights (`1.43 GB`, bit-exact parity with BOP submissions) on [GitHub Releases (`v1.0.0`)](https://github.com/gaoxiang12/Metric6D/releases/tag/v1.0.0)
 - [x] Complete official BOP Challenge zero-training RGB-D (`84.1 / 83.1 AP_Core`) and multi-track leaderboard verification (**#1 Overall** on 2D Detection Classic-Core & Industrial, **#1 Overall** on 2D Segmentation Classic-Core, **#1 Pure RGB & #10 Overall RGB-D** on 6D Localization)
+- [x] Interactive Live Camera 6DoF Tracking & 3D Asset Manager Web Demo (`tools/live_demo.py`, bundled curated 3D assets, BF16 low-VRAM laptop mode, RealSense RGB UX & bilingual user manual)
 
 ---
 

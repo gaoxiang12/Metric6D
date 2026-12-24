@@ -626,6 +626,7 @@ class VideoPoseTracker:
         fallback_rot_deg: float = 15.0,
         fallback_trans_ratio: float = 0.25,
         batch_chunk: int = 16,
+        live_budget: bool = False,
     ) -> tuple[list[TrackState], float]:
         """Real-time batched cross-object 1-iter tracker with LM-first PnP and on-demand fallback.
 
@@ -794,17 +795,27 @@ class VideoPoseTracker:
             pnp_ok = sol.success and (sol.num_inliers >= 6) and (t_new[2] > 30.0) and (jump <= jump_limit)
             logit = pre_logit
 
-            weak_pnp = (not pnp_ok) or (sol.num_inliers < fallback_inliers)
+            eff_fallback_inliers = min(fallback_inliers, 6) if live_budget else fallback_inliers
+            weak_pnp = (not pnp_ok) or (sol.num_inliers < eff_fallback_inliers)
             low_score = pre_logit < min_keep_logit
             base_l = self._logit_baseline.get(tr.track_id)
-            rel_drop = (base_l is not None) and (
-                (pre_logit < base_l - 1.80)
-                or (pre_logit < base_l - 1.20 and (not pnp_ok or sol.reproj_error_px > 2.2))
-            )
-            rt_burst_thresh = burst_trigger_logit if base_l is None else min(burst_trigger_logit, base_l - 1.20)
-            fast_dip = fast_motion and (
-                rel_drop or (pre_logit < min(burst_trigger_logit, -1.5) and sol.num_inliers < max(fallback_inliers * 3, 40))
-            )
+            if live_budget:
+                # Live webcam streams see natural lighting/specular flicker: only rescue on real drops.
+                rel_drop = (base_l is not None) and (
+                    (pre_logit < base_l - 2.60)
+                    or (pre_logit < base_l - 2.10 and sol.reproj_error_px > 3.6)
+                )
+                rt_burst_thresh = -10.0
+                fast_dip = fast_motion and rel_drop
+            else:
+                rel_drop = (base_l is not None) and (
+                    (pre_logit < base_l - 1.80)
+                    or (pre_logit < base_l - 1.20 and (not pnp_ok or sol.reproj_error_px > 2.2))
+                )
+                rt_burst_thresh = burst_trigger_logit if base_l is None else min(burst_trigger_logit, base_l - 1.20)
+                fast_dip = fast_motion and (
+                    rel_drop or (pre_logit < min(burst_trigger_logit, -1.5) and sol.num_inliers < max(fallback_inliers * 3, 40))
+                )
             need_rescue = weak_pnp or low_score or fast_dip
             need_polish = (
                 (not need_rescue)
@@ -812,16 +823,45 @@ class VideoPoseTracker:
             )
 
             if need_rescue:
-                R_new, t_new, logit = self._track_single_fallback(
-                    img_gpu,
-                    K_np,
-                    tr,
-                    num_iters=3 if fast_motion else 2,
-                    pad_scale=max(pad_scale, 1.50),
-                    fast_motion=fast_motion,
-                    burst_trigger_logit=rt_burst_thresh,
-                    extra_init=(R_new, t_new) if pnp_ok else None,
-                )
+                if live_budget:
+                    # Latency-bounded 1-iter rescue (<= ~95 ms max) to prevent multi-second death spirals.
+                    seeds_live: list[tuple[np.ndarray, np.ndarray]] = [(tr.R, tr.t)]
+                    if pnp_ok:
+                        seeds_live.append((R_new, t_new))
+                    elif tr.R_vel is not None:
+                        seeds_live.append(tr.predict_next_pose(vel_damp=0.90))
+                    res_l = refine_object_multiview(
+                        self.refiner,
+                        self.renderer,
+                        mesh,
+                        [img_gpu],
+                        [K_np],
+                        [eye4],
+                        seeds_live,
+                        num_iters=1,
+                        prune_ratio=0.0,
+                        crop_size=self.crop_size,
+                        pad_scale=max(pad_scale, 1.50),
+                        ransac_thresh_crop_px=self.ransac_thresh_crop_px,
+                        post_pnp_rescore=False,
+                        batch_views=True,
+                        dedup_pnp=True,
+                    )
+                    if np.isfinite(res_l.best_score):
+                        R_new = _orthonormalize(res_l.best_R)
+                        t_new = np.asarray(res_l.best_t, dtype=np.float64).reshape(3)
+                        logit = float(res_l.best_score)
+                else:
+                    R_new, t_new, logit = self._track_single_fallback(
+                        img_gpu,
+                        K_np,
+                        tr,
+                        num_iters=3 if fast_motion else 2,
+                        pad_scale=max(pad_scale, 1.50),
+                        fast_motion=fast_motion,
+                        burst_trigger_logit=rt_burst_thresh,
+                        extra_init=(R_new, t_new) if pnp_ok else None,
+                    )
                 jump = float(np.linalg.norm(t_new - tr.t))
                 valid = (logit >= min_keep_logit) and (t_new[2] > 30.0) and (jump <= jump_limit)
             elif need_polish:
@@ -926,6 +966,9 @@ class VideoPoseTracker:
         fast_motion: bool = False,
         burst_trigger_logit: float = -0.35,
         realtime: bool = False,
+        fallback_rot_deg: float = 15.0,
+        fallback_trans_ratio: float = 0.25,
+        live_budget: bool = False,
     ) -> tuple[list[TrackState], float]:
         """Advance all active tracks by one frame using Metric6D refinement only (no detector)."""
         if realtime:
@@ -939,6 +982,9 @@ class VideoPoseTracker:
                 pad_scale=pad_scale,
                 fast_motion=fast_motion,
                 burst_trigger_logit=burst_trigger_logit,
+                fallback_rot_deg=fallback_rot_deg,
+                fallback_trans_ratio=fallback_trans_ratio,
+                live_budget=live_budget,
             )
         t0 = perf_counter()
         eye4 = np.eye(4, dtype=np.float64)
