@@ -298,3 +298,61 @@ def test_forward_paired_batch_parity_and_realtime_batched_tracker(tmp_path: Path
     # First backbone call must be the single fused batch of 2 * N = 6 crops across all 3 tracks!
     assert calls[0] == 6
 
+
+def _redetect(active, redet, *, max_per_obj):
+    """Run detect -> track -> redetect with the network calls replaced by fixed track states."""
+    from types import SimpleNamespace
+
+    from metric6d.demo import SE3Smoother, VideoPoseTracker
+
+    tracker = object.__new__(VideoPoseTracker)
+    tracker.meshes = {1: SimpleNamespace(diameter=200.0), 2: SimpleNamespace(diameter=200.0)}
+    tracker.smoother = SE3Smoother()
+    tracker.sam3_frontend = object()
+    tracker._logit_baseline = {}
+    for tr in [*active, *redet]:
+        tracker.smoother.update(tr.track_id, tr.R, tr.t)
+    detections = iter([active, redet])
+    tracker.detect_frame = lambda *a, **k: (next(detections), 0.0)
+    tracker.track_frame = lambda rgb, K, tracks, **k: (active, 0.0)
+    frames = [(i, np.zeros((8, 8, 3), dtype=np.uint8)) for i in range(3)]
+    out = tracker.run_sequence(frames, np.eye(3), redetect_interval=2, max_per_obj=max_per_obj)
+    last = out["frames"][-1]
+    assert last["mode"] == "redetect"
+    return {o["track_id"]: o["t"][0] for o in last["objects"]}, tracker
+
+
+def _track(track_id, x, *, lost=0, obj_id=1, score=0.9):
+    return TrackState(track_id=track_id, obj_id=obj_id, R=np.eye(3), t=np.array([x, 0.0, 800.0]),
+                      score=score, lost_frames=lost)
+
+
+def test_redetect_recovers_lost_identical_instances():
+    # Six identical objects 70 mm apart: three healthy, one coasting (ID 4), two dropped entirely.
+    active = [_track(1, 0.0), _track(2, 70.0), _track(3, 140.0), _track(4, 210.0, lost=2)]
+    redet = [_track(10 + i, 70.0 * i + 5.0) for i in range(6)]
+    objects, tracker = _redetect(active, redet, max_per_obj=6)
+    # Healthy tracks keep their pose, ID 4 restarts at its detection, the others get new tracks.
+    assert objects == {1: 0.0, 2: 70.0, 3: 140.0, 4: 215.0, 14: 285.0, 15: 355.0}
+    # The smoother follows the restart and holds no state for merged detections.
+    assert set(tracker.smoother._state) == set(objects)
+    np.testing.assert_allclose(tracker.smoother._state[4][1], [215.0, 0.0, 800.0])
+
+
+def test_redetect_association_limits():
+    # A healthy track is neither replaced nor duplicated.
+    assert _redetect([_track(1, 0.0)], [_track(9, 20.0)], max_per_obj=3)[0] == {1: 0.0}
+    # With one instance allowed, a detection elsewhere does not compete with a healthy track.
+    objects, tracker = _redetect([_track(1, 0.0)], [_track(9, 400.0)], max_per_obj=1)
+    assert objects == {1: 0.0} and set(tracker.smoother._state) == {1}
+    # A coasting object that moved keeps its ID, but not beyond one plausible tracking jump.
+    assert _redetect([_track(1, 0.0, lost=3)], [_track(9, 150.0)], max_per_obj=1)[0] == {1: 150.0}
+    objects, tracker = _redetect([_track(1, 0.0, lost=3)], [_track(9, 400.0)], max_per_obj=1)
+    assert objects == {9: 400.0} and set(tracker.smoother._state) == {9}
+    # Caller-supplied tracks above the cap keep coasting.
+    init = [_track(1, 0.0), _track(2, 300.0), _track(3, 600.0, lost=1)]
+    assert set(_redetect(init, [_track(9, 5.0)], max_per_obj=1)[1].smoother._state) == {1, 2, 3}
+    # Free slots go to the most confident detections, and different CAD models never mix.
+    redet = [_track(8, 300.0, score=0.6), _track(9, 600.0, score=0.8), _track(10, 0.0, obj_id=2)]
+    assert _redetect([_track(1, 0.0)], redet, max_per_obj=2)[0] == {1: 0.0, 9: 600.0, 10: 0.0}
+    assert set(_redetect([_track(1, 0.0)], redet, max_per_obj=0)[0]) == {1, 8, 9, 10}
