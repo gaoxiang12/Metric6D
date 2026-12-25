@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from time import perf_counter
 from typing import Iterator
@@ -11,6 +11,7 @@ from typing import Iterator
 import cv2
 import numpy as np
 import torch
+from scipy.optimize import linear_sum_assignment
 from scipy.spatial.transform import Rotation, Slerp
 from scipy.special import expit
 
@@ -1115,6 +1116,71 @@ class VideoPoseTracker:
             torch.cuda.synchronize(self.device)
         return updated, (perf_counter() - t0) * 1000.0
 
+    def _merge_redetections(
+        self,
+        active: list[TrackState],
+        redet: list[TrackState],
+        *,
+        max_per_obj: int = 1,
+        same_instance_ratio: float = 0.30,
+        max_jump_diam_ratio: float = 0.85,
+    ) -> list[TrackState]:
+        """Associate re-detections with active tracks one-to-one, per physical instance.
+
+        A healthy track keeps its own pose, a coasting track is restarted from its detection
+        under the same track ID, and detections of untracked instances start new tracks.
+        New tracks never raise the count per CAD model above ``max_per_obj`` (0 disables the cap).
+        """
+        merged: list[TrackState] = []
+        for oid in dict.fromkeys(tr.obj_id for tr in [*active, *redet]):
+            tracks = [tr for tr in active if tr.obj_id == oid]
+            cands = [c for c in redet if c.obj_id == oid]
+            diameter = self.meshes[oid].diameter
+
+            # First pair everything closer than two separate instances can be (the detector's
+            # 3D NMS radius), then let coasting tracks reach as far as one tracking jump.
+            for gate, coasting_only in (
+                (same_instance_ratio * diameter, False),
+                (max(60.0, max_jump_diam_ratio * diameter), True),
+            ):
+                free = [i for i, tr in enumerate(tracks) if tr.lost_frames > 0 or not coasting_only]
+                if not free or not cands:
+                    continue
+                dist = np.linalg.norm(
+                    np.stack([tracks[i].t for i in free])[:, None] - np.stack([c.t for c in cands])[None], axis=2
+                )
+                used = set()
+                for row, col in zip(*linear_sum_assignment(np.minimum(dist, gate))):
+                    if dist[row, col] >= gate:
+                        continue
+                    used.add(col)
+                    tr, cand = tracks[free[row]], cands[col]
+                    if tr.lost_frames > 0:
+                        tracks[free[row]] = self._restart_track(tr, cand)
+                    elif self.smoother is not None:
+                        self.smoother.reset(cand.track_id)
+                cands = [c for j, c in enumerate(cands) if j not in used]
+
+            # Healthy tracks come first, then new instances, then tracks that are still coasting.
+            healthy = [tr for tr in tracks if tr.lost_frames == 0]
+            coasting = sorted((tr for tr in tracks if tr.lost_frames > 0), key=lambda tr: tr.lost_frames)
+            ranked = healthy + sorted(cands, key=lambda c: -c.score) + coasting
+            n_keep = max(len(tracks), max_per_obj) if max_per_obj > 0 else len(ranked)
+            merged.extend(ranked[:n_keep])
+            for tr in ranked[n_keep:]:
+                if self.smoother is not None:
+                    self.smoother.reset(tr.track_id)
+                self._logit_baseline.pop(tr.track_id, None)
+        return merged
+
+    def _restart_track(self, tr: TrackState, cand: TrackState) -> TrackState:
+        """Continue ``tr`` from the pose of detection ``cand``, dropping its stale motion state."""
+        if self.smoother is not None:
+            self.smoother.reset(cand.track_id)
+            self.smoother.reset(tr.track_id)
+            self.smoother.update(tr.track_id, cand.R, cand.t)
+        return replace(cand, track_id=tr.track_id, label=tr.label or cand.label)
+
     def run_sequence(
         self,
         frames: list[tuple[int, np.ndarray]],
@@ -1190,10 +1256,7 @@ class VideoPoseTracker:
                     rgb, K, active, num_iters=track_iters, min_keep_logit=min_keep,
                     pad_scale=pad_scale, fast_motion=fast_motion, realtime=realtime,
                 )
-                active_objs = {tr.obj_id for tr in active if tr.lost_frames == 0}
-                for cand in redet:
-                    if cand.obj_id not in active_objs:
-                        active.append(cand)
+                active = self._merge_redetections(active, redet, max_per_obj=max_per_obj)
                 mode, ms = "redetect", ms_det + ms_trk
             else:
                 active, ms = self.track_frame(
