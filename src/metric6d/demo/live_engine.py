@@ -491,6 +491,8 @@ class LiveTrackingEngine:
     def _load_or_build_asset_bank(self, asset_id: str) -> dict[str, Any]:
         bp = self.library.bank_path(asset_id, backbone=self.dino_backbone, num_templates=self.num_templates)
         rec = self.library.get(asset_id)
+        if rec is not None:
+            self.library.ensure_normalized_glb(asset_id)  # restores the mesh hash after a reindex
         if bp.is_file() and rec is not None:
             try:
                 saved = torch.load(bp, map_location="cpu", weights_only=False)

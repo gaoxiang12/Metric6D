@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
+import torch
 import trimesh
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -211,3 +212,56 @@ def test_upload_does_not_block_server(live_app, monkeypatch) -> None:
         release.set()
         uploader.join(10)
     assert status == [400]
+
+def test_template_bank_cache_after_reindex(tmp_path: Path, monkeypatch) -> None:
+    """Reindexing keeps a valid cached bank and never lets a bank of an older mesh pass as valid."""
+    glb = tmp_path / "curated" / "oriental_leaf" / "oriental_leaf_500ml.glb"
+    glb.parent.mkdir(parents=True)
+
+    def write_mesh(height_m: float) -> None:
+        trimesh.creation.box(extents=(0.06, height_m, 0.06)).export(str(glb))
+
+    write_mesh(0.2)
+    lib = AssetLibrary(
+        assets_dir=tmp_path / "assets",
+        robodojo_dir=tmp_path / "empty_rd",
+        robotwin_dir=tmp_path / "empty_rt",
+        curated_dir=glb.parents[1],
+        auto_load=False,
+    )
+    lib.bundled_curated_dir = None  # index only the synthetic mesh
+    lib.reindex()
+    asset_id = "curated__oriental_leaf_500ml"
+    engine = LiveTrackingEngine(lib, device="cpu")
+    builds: list[float] = []
+
+    class FakeMatcher:
+        templates = None
+
+        def build_cad_bank(self, renderer, meshes) -> dict:
+            builds.append(float(np.ptp(meshes[1].vertices[:, 1])))
+            return {"global_feats": torch.tensor([[builds[-1]]]), "spatial_feats": torch.zeros(1, 1)}
+
+    monkeypatch.setattr(engine, "_renderer", object())
+    monkeypatch.setattr(engine, "_ensure_dino_matcher", FakeMatcher)
+
+    def bank_height() -> float:
+        engine._mesh_asset = trimesh.load(str(lib.normalized_glb_path(asset_id)), force="mesh")
+        return float(engine._load_or_build_asset_bank(asset_id)["global_feats"][0, 0])
+
+    lib.ensure_normalized_glb(asset_id)
+    assert bank_height() == pytest.approx(200.0)
+    mesh_hash = lib.get(asset_id).mesh_sha256
+    assert mesh_hash
+
+    lib.reindex()
+    assert bank_height() == pytest.approx(200.0)
+    assert len(builds) == 1  # the cached bank was reused
+    assert lib.get(asset_id).mesh_sha256 == mesh_hash
+
+    write_mesh(0.3)
+    lib.reindex()
+    lib.ensure_normalized_glb(asset_id, force=True)
+    lib.reindex()
+    assert bank_height() == pytest.approx(300.0)
+    assert len(builds) == 2
