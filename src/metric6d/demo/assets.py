@@ -1762,6 +1762,12 @@ class AssetLibrary:
         out_path = self.normalized_glb_path(asset_id)
         with self._get_asset_lock(asset_id):
             if out_path.is_file() and not force and target_max_extent_mm is None:
+                if rec.mesh_sha256 is None:  # records rebuilt by reindex() have no hash yet
+                    sha = _sha256_file(out_path)
+                    with self._lock:
+                        rec.mesh_sha256 = sha
+                        if persist_catalog:
+                            self._save_catalog()
                 return out_path
 
             # Fast path: bundled pre-normalized curated GLB under repo assets/curated/
